@@ -1,5 +1,1 @@
-[
-  { "name": "1-start.jpg", "query": "?shot=start&seed=1" },
-  { "name": "2-play.jpg", "query": "?shot=play&seed=1" },
-  { "name": "3-end.jpg", "query": "?shot=end&seed=1" }
-]
+[{"name":"1-cover.jpg","query":"?shot=start&seed=1"},{"name":"2-play.jpg","query":"?shot=play&seed=1"},{"name":"3-action.jpg","note":"Autumn rain day (day 15-21), highest-combo frame; day/weather confirmed in window.__shotInfo at capture","query":"?shot=action&seed=7"},{"name":"4-over.jpg","note":"Harvest Festival frame from a full 28-day played-out run; the final score must be a nonzero number actually produced by the run.","query":"?shot=end&seed=1"}]
