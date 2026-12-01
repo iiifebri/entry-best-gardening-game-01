@@ -3,8 +3,11 @@
 // first, then harvest what is ready, plant the best in-season seed on empty beds, water the
 // driest planted bed, end the day when the work is done), so the frame is what a short game
 // really looks like and the same seed always gives the same frame. The action shot runs two
-// passes: pass 1 records the step where the combo peaks on an autumn rain day, pass 2
-// re-simulates from the same seed and stops at that step (same seed gives the same frames).
+// passes: pass 1 records every step on autumn rain days with its combo, watering state,
+// mature-bed count and weed count, then picks the highest-combo frame among those showing
+// a dense garden (>= 4 beds at stage >= 2) with a weed standing; pass 2 re-simulates from
+// the same seed and stops at that step (same seed gives the same frames). Staged weeds are
+// planted after each pass stops, identically in both passes, so the frame always shows them.
 import { CROPS, CROP_ORDER, STEP } from './config.js';
 import { EVENT_FESTIVAL, EVENT_NEGLECT, cropStageOf } from './world.js';
 import { SCREEN_OVER, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
@@ -14,6 +17,33 @@ const PLAY_DAY = 3;
 const END_LIMIT_SECONDS = 700;
 const MOISTURE_TARGET = 22;
 const TANK_CHECK = 5;
+
+/**
+ * Deterministic staged weeds for a shot frame (QC MAYOR 1): plant weeds in exactly
+ * the shape the natural dawn spawn makes in world.js (`{ age: 0, mature: false }`)
+ * on the given beds, AFTER the autopilot run has stopped. Planting them any
+ * earlier would not survive: the autopilot pulls every weed while `leaveWeeds`
+ * is still 0 (play: before day 3, action: before day 14), and moving `leaveFromDay`
+ * earlier would change the whole simulated run (moisture steal, spread draws,
+ * score/combo) that QC already verified. Planting after the run changes nothing
+ * in the simulation, uses no randomness, and is identical in both passes, so
+ * pass 2 still replays pass 1 and the returned frame always shows the weeds.
+ * Beds 8 and 11 are the bottom row, one at each end, empty under the 8-bed cap, clear of the DAWN SHOP panel (bed 10 sits under it).
+ */
+function plantStagedWeeds(world, indices) {
+  for (const index of indices) {
+    world.state.beds[index].weed = { age: 0, mature: false };
+  }
+}
+
+/** Beds holding a live crop at growth stage 2 or later (DESIGN section 5 money-shot). */
+function matureBedCount(world) {
+  let count = 0;
+  for (const bed of world.state.beds) {
+    if (bed.crop !== null && !bed.crop.withered && cropStageOf(bed.crop) >= 2) count += 1;
+  }
+  return count;
+}
 
 /** The seed kind with seeds to spare that the season loves most (highest points first). */
 function pickSeedKind(state) {
@@ -208,6 +238,9 @@ export function stageShot(name, world) {
       record.push({ step: stepIndex, day: state.day, watering: state.watering, combo: state.combo });
       return state.day > PLAY_DAY || state.over !== null;
     });
+    // One staged weed on the bottom row (same bed in both passes; this pass's
+    // state is discarded by the resetPlay below, the planting is what matters).
+    plantStagedWeeds(world, [11]);
     let target = null;
     for (const frame of record) {
       if (frame.day !== PLAY_DAY || !frame.watering) continue;
@@ -223,6 +256,7 @@ export function stageShot(name, world) {
     const targetStep = target === null ? 0 : target.step;
     world.resetPlay();
     runAutopilot(world, { tankCheck: TANK_CHECK, maxBeds: 8, leaveWeeds: 1, leaveFromDay: PLAY_DAY }, targetStep + 1, null);
+    plantStagedWeeds(world, [11]);
     return { screen: SCREEN_PLAY, best: world.state.score, day: world.state.day, weather: world.state.weather, combo: world.state.combo };
   }
 
@@ -230,13 +264,47 @@ export function stageShot(name, world) {
     const record = [];
     runAutopilot(world, { tankCheck: TANK_CHECK, maxBeds: 8, leaveWeeds: 2, leaveFromDay: 14 }, 24 * 24 / STEP, (shotWorld, stepIndex) => {
       const state = shotWorld.state;
-      record.push({ step: stepIndex, day: state.day, weather: state.weather, combo: state.combo, watering: state.watering });
+      record.push({ step: stepIndex, day: state.day, weather: state.weather, combo: state.combo, watering: state.watering, matureBeds: matureBedCount(shotWorld), weeds: shotWorld.weedCount() });
       return state.day > 18 || state.over !== null;
     });
+    // Two staged weeds as a bottom-row pair at both ends (same beds in both passes;
+    // this pass's state is discarded by the resetPlay below, the planting is
+    // what matters).
+    plantStagedWeeds(world, [8, 11]);
+    // Primary (QC MAYOR 2): the highest-combo autumn rain frame AMONG frames that
+    // already show a dense garden (>= 4 beds at stage >= 2) with at least one
+    // weed standing — the old highest-combo rule systematically landed right
+    // after a mass harvest + replant, when every bed was a stage-1 sprout.
     let target = null;
     for (const frame of record) {
       if (frame.day < 15 || frame.day > 21 || frame.weather !== 'rain') continue;
+      if (frame.matureBeds < 4 || frame.weeds < 1) continue;
       if (target === null || frame.combo > target.combo || (frame.combo === target.combo && frame.watering && !target.watering)) target = frame;
+    }
+    if (target === null) {
+      // MICRO-FIX fallback: no frame met the full money-shot bar (mature >= 4
+      // AND a natural weed) — but the primer's intent was the highest combo
+      // AMONG mature frames, so first look only at autumn rain frames with
+      // >= 4 beds at stage >= 2 and take the highest combo there (tie-break:
+      // most mature beds, then watering). Parent probe: the old fallback
+      // (most mature beds first) landed on step 8654 (combo 0, score 1131,
+      // mature 6); this one lands on step 8656 (combo 2, score 1223, mature 4).
+      // The staged pair planted after pass 2 still guarantees >= 2 weeds.
+      for (const frame of record) {
+        if (frame.day < 15 || frame.day > 21 || frame.weather !== 'rain') continue;
+        if (frame.matureBeds < 4) continue;
+        if (target === null || frame.combo > target.combo || (frame.combo === target.combo && (frame.matureBeds > target.matureBeds || (frame.matureBeds === target.matureBeds && frame.watering && !target.watering)))) target = frame;
+      }
+    }
+    if (target === null) {
+      // Fallback lama: no autumn rain frame has >= 4 mature beds — take the
+      // autumn rain frame with the most stage >= 2 beds, then the highest
+      // combo. The staged pair planted after pass 2 still guarantees >= 2
+      // weeds in the frame.
+      for (const frame of record) {
+        if (frame.day < 15 || frame.day > 21 || frame.weather !== 'rain') continue;
+        if (target === null || frame.matureBeds > target.matureBeds || (frame.matureBeds === target.matureBeds && (frame.combo > target.combo || (frame.combo === target.combo && frame.watering && !target.watering)))) target = frame;
+      }
     }
     if (target === null) {
       for (const frame of record) {
@@ -248,6 +316,7 @@ export function stageShot(name, world) {
     const targetStep = target === null ? 0 : target.step;
     world.resetPlay();
     runAutopilot(world, { tankCheck: TANK_CHECK, maxBeds: 8, leaveWeeds: 2, leaveFromDay: 14 }, targetStep + 1, null);
+    plantStagedWeeds(world, [8, 11]);
     return { screen: SCREEN_PLAY, best: world.state.score, day: world.state.day, weather: world.state.weather, combo: world.state.combo };
   }
 
